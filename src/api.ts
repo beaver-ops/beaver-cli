@@ -14,7 +14,7 @@ export type ConnectInfo = {
   clusterPort: number;
   localPort: number;
   sslMode: "require" | "disable";
-  engine: "pg" | "clickhouse";
+  engine: "pg" | "mssql" | "clickhouse";
   nativePort?: number;
   localNativePort?: number;
 };

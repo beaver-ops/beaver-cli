@@ -1,5 +1,5 @@
-// SQL through the tunnel: ClickHouse over its HTTP interface (nothing to install),
-// Postgres with the `pg` driver. Results come back as columns + rows, printed as a table, CSV, TSV or JSON.
+// SQL through the tunnel: ClickHouse over its HTTP interface (nothing to install), Postgres with the
+// `pg` driver, SQL Server with `tedious` (src/mssql.ts). Results come back as columns + rows, printed as a table, CSV, TSV or JSON.
 import pg from "pg";
 import { CliError } from "./errors";
 
@@ -10,16 +10,33 @@ export type QueryResult = {
   raw?: string;
   /** `INSERT 0 3`, `OK`: statements without rows. */
   summary?: string;
+  /** SQL Server: the result sets a batch returned before this one (the last). */
+  earlier?: QueryResult[];
+  /** SQL Server: `PRINT` output and warnings, for stderr. */
+  notes?: string[];
 };
 
 export interface SqlSession {
-  readonly engine: "pg" | "clickhouse";
+  readonly engine: "pg" | "mssql" | "clickhouse";
   query(sql: string): Promise<QueryResult>;
+  /** Stops the running query (SQL Server). */
+  cancel?(): void;
   close(): Promise<void>;
 }
 
 /** The login / password was refused: a remembered password is forgotten, the person is told how to reset it. */
 export class WrongPasswordError extends CliError {}
+
+/** A batch that failed after returning something (SQL Server): what came back is still printed. */
+export class SqlError extends CliError {
+  constructor(
+    message: string,
+    readonly results: QueryResult[] = [],
+    readonly notes: string[] = [],
+  ) {
+    super(message);
+  }
+}
 
 export type SessionTarget = { port: number; user: string; password: string; database: string };
 

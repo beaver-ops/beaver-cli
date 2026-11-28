@@ -30,6 +30,24 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # The SQL Server tests (tests/mssql-server.ts) need a real server: Linux runners only (no Docker on
+      # macOS ones). The password is for this throwaway container.
+      - name: Start SQL Server
+        if: runner.os == 'Linux'
+        env:
+          SA_PASSWORD: Beaver-ci-throwaway-1!
+        run: |
+          docker run -d --name mssql -e ACCEPT_EULA=Y -e MSSQL_PID=Express -e MSSQL_SA_PASSWORD="$SA_PASSWORD" -p 127.0.0.1:14333:1433 mcr.microsoft.com/mssql/server:2022-latest
+          for i in $(seq 1 60); do
+            if docker exec mssql /opt/mssql-tools18/bin/sqlcmd -C -b -l 2 -S localhost -U sa -P "$SA_PASSWORD" -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "TEST_MSSQL_PORT=14333" >> "$GITHUB_ENV"
+              echo "TEST_MSSQL_SA_PASSWORD=$SA_PASSWORD" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs mssql | tail -50
+          exit 1
       - run: npm test
       - run: npm run build
       - run: node dist/beaver.mjs --version
@@ -39,7 +57,7 @@ jobs:
           node -e '
             const files = require("./pack.json")[0].files.map((f) => f.path).sort();
             console.log(files.join("\n"));
-            const bad = files.filter((f) => !["LICENSE", "README.md", "package.json", "dist/beaver.mjs"].includes(f));
+            const bad = files.filter((f) => !["LICENSE", "README.md", "THIRD_PARTY_NOTICES.md", "package.json", "dist/beaver.mjs"].includes(f));
             if (bad.length) { console.error("unexpected files in the package:", bad); process.exit(1); }
           '
       - uses: oven-sh/setup-bun@v2

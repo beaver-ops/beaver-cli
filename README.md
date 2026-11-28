@@ -8,7 +8,7 @@ beaver login                 # sign in through the browser (device code)
 beaver db list               # databases you can open
 beaver db connect shop_db    # tunnel through the DB gateway; prints Host / Port / User
 beaver db connect shop_db saas   # several at once (one SSH connection per gateway)
-beaver db shell saas         # SQL shell (ClickHouse built in; Postgres opens psql)
+beaver db shell saas         # SQL shell (SQL Server and ClickHouse built in; Postgres opens psql)
 beaver db query saas "SELECT count() FROM events" --format csv
 beaver db info shop_db       # your access (level, expiry, granted by) + connection details
 beaver db password shop_db   # reset your password on that server (shown once; --remember to keep it here)
@@ -30,6 +30,28 @@ Or download an archive from [Releases](https://github.com/beaver-ops/beaver-cli/
 
 `<db>` is a database name, or `project/env/db` when the name is on several servers.
 
+## SQL Server
+
+`beaver db shell` and `beaver db query` work with nothing else installed (no `sqlcmd`, no ODBC driver). For
+your own tools, keep `beaver db connect <db>` running and use what it prints:
+
+```
+sqlcmd -S localhost,11433 -U u_you -d app_db -C
+Server=localhost,11433;Database=app_db;User ID=u_you;Encrypt=True;TrustServerCertificate=True
+```
+
+SSMS, Azure Data Studio, DBeaver: server `localhost,11433` (or host `localhost`, port `11433`), SQL Server
+login, encryption on, tick **Trust server certificate** (the server's certificate is self-signed).
+
+- Read is `db_datareader`, Write adds `db_datawriter`; neither runs procedures (`EXECUTE`) or changes the schema.
+- `GO` lines separate batches, as in `sqlcmd`. In the shell a typed statement ending in `;` also runs; `DECLARE`,
+  `BEGIN`, `IF`, `WHILE` and `CREATE PROCEDURE / FUNCTION / TRIGGER` batches wait for `GO`. Piped input is split at
+  `GO` only. `db query` stops at the first batch that fails; of a batch's several result sets, `--format table`
+  prints all, the other formats the last one.
+- `PRINT` output and warnings go to stderr. `decimal` / `money` values beyond about 15 significant digits are
+  rounded by the driver (it says so): `CAST(… AS varchar(50))` for the exact value. `datetimeoffset` is shown in
+  UTC (`+00:00`).
+
 ## How it works
 
 - `login`: `POST /api/cli/device` → you approve the code on `/app/cli` → `POST /api/cli/token` gives a `bcli_` token
@@ -40,7 +62,7 @@ Or download an archive from [Releases](https://github.com/beaver-ops/beaver-cli/
 - The tunnel uses `ssh2` in-process (no system `ssh`). The gateway's host key is pinned: the keys
   `/api/me/db-access` returns (`gateway.hostKeys`), plus `PINNED_GATEWAY_HOST_KEYS` in `src/tunnel.ts`; with neither,
   the first key seen is remembered in `known_gateways.json` and any other is refused.
-- Local ports: 15432 (Postgres), 18123 / 19000 (ClickHouse HTTP / native); a busy one moves to the next free port
+- Local ports: 15432 (Postgres), 11433 (SQL Server), 18123 / 19000 (ClickHouse HTTP / native); a busy one moves to the next free port
   (`--port` / `--native-port` to choose; exact then).
 - `db connect` keeps the local ports when the connection drops (sleep, network change, gateway restart): it
   reconnects with backoff (1, 2, 5, 10, then every 30 s), connections made meanwhile wait, and a clock jump
@@ -49,8 +71,9 @@ Or download an archive from [Releases](https://github.com/beaver-ops/beaver-cli/
   the gateway probably can't reach Beaver Ops, keep trying (up to 5 minutes).
 - `db query` / `db shell`: a tunnel on free ports, then ClickHouse over HTTP (`X-ClickHouse-User/Key`,
   `JSONCompact`; a `FORMAT …` in the SQL prints the server's own output), Postgres with the bundled `pg` driver
-  (`db query`) or the installed `psql` (`db shell`). Output: a table in a terminal, TSV when piped, `--format
-  csv|tsv|json|table`. ClickHouse shell history: `history_clickhouse` in the config folder (0600).
+  (`db query`) or the installed `psql` (`db shell`), SQL Server with the `tedious` driver (encrypted, the
+  self-signed certificate trusted). Output: a table in a terminal, TSV when piped, `--format
+  csv|tsv|json|table`. Shell history: `history_clickhouse` / `history_mssql` in the config folder (0600).
 - Database passwords: Beaver Ops doesn't keep them. `BEAVER_DB_PASSWORD`, else one saved on this machine with
   `--remember` (same stores as the token, per server login), else asked (hidden). A saved one that is refused is
   removed. `db password` calls the same reset as Account › Database access.
@@ -85,6 +108,13 @@ BEAVER_API_URL=http://localhost:3000 npx tsx src/main.ts login
 The end-to-end tests run the CLI against an in-memory Beaver Ops API and a small SSH gateway with the same
 protocol as the real one (public keys checked with Beaver Ops, `direct-tcpip` only, access re-checked while
 a tunnel is open). The real gateway's own rules are tested where it lives.
+
+The SQL Server tests run against a real server when `TEST_MSSQL_PORT` and `TEST_MSSQL_SA_PASSWORD` name one
+(see `tests/mssql-server.ts`; CI starts one on Linux), else they are skipped.
+
+`tedious` is a dev dependency on purpose: both builds bundle it, with `@azure/*` replaced by
+`scripts/stubs/azure.cjs` (`scripts/azure-stub-plugin.mjs`), so users don't install the Azure SDKs. When the
+bundled packages change, update `THIRD_PARTY_NOTICES.md`.
 
 ## Release
 

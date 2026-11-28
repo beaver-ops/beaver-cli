@@ -4,11 +4,13 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { mssqlValue } from "../src/mssql";
+import { endsStatement, endsWithGo, splitBatches } from "../src/tsql";
 import type { DbAccessRow } from "../src/api";
 import { parseFlags } from "../src/cli";
 import { apiUrl, configDir } from "../src/config";
 import { FileStore } from "../src/credentials";
-import { expiryLabel, fullDate, levelMeaning, relativeTime, statusLabel } from "../src/format";
+import { expiryLabel, fullDate, levelMeaning, relativeTime, statusLabel, engineLabel } from "../src/format";
 import { ensureMachineKey, fingerprint, machineName, readMachineKey } from "../src/keys";
 import { findExecutable } from "../src/commands/sql";
 import { assetName, checksumOf, installKind } from "../src/commands/update";
@@ -191,6 +193,47 @@ describe("SQL results", () => {
     writeFileSync(join(dir, "psql"), "#!/bin/sh\n", { mode: 0o755 });
     expect(findExecutable({ env: { PATH: `/nowhere${delimiter}${dir}` }, platform: "linux" }, "psql")).toBe(join(dir, "psql"));
     expect(findExecutable({ env: { PATH: "/nowhere" }, platform: "linux" }, "psql")).toBeNull();
+  });
+});
+
+describe("SQL Server", () => {
+  it("splits scripts at GO lines, not inside strings or comments", () => {
+    expect(splitBatches("SELECT 1\nGO\n\n  go ;\nSELECT 2 -- GO\r\nGo -- run it\nSELECT [a\nGO\n], 'it''s\nGO'\n/* x /* y */\nGO\n*/\nGO\n-- only a comment")).toEqual([
+      "SELECT 1",
+      "SELECT 2 -- GO",
+      "SELECT [a\nGO\n], 'it''s\nGO'\n/* x /* y */\nGO\n*/",
+    ]);
+    expect(splitBatches("  \nGO\n")).toEqual([]);
+    expect(splitBatches("SELECT 'open\nGO")).toEqual(["SELECT 'open\nGO"]);
+    expect(endsWithGo("SELECT 1\n go")).toBe(true);
+    expect(endsWithGo("SELECT 'a\nGO")).toBe(false);
+    expect(endsWithGo("SELECT 1 AS go")).toBe(false);
+  });
+
+  it("knows when a typed statement runs without GO", () => {
+    for (const sql of ["SELECT 1;", "SELECT 1; -- one", "UPDATE t SET a = ';'\n  WHERE b = 1;", "BEGIN TRAN;", "begin transaction;", "SET NOCOUNT ON;", "-- c\nWITH x AS (SELECT 1 a) SELECT * FROM x;"]) expect(endsStatement(sql), sql).toBe(true);
+    for (const sql of ["SELECT 1", "SELECT ';", "SELECT 1 /* ;", "-- ;", "DECLARE @a int;", "BEGIN\n SELECT 1;", "BEGIN TRY SELECT 1;", "IF 1 = 1 SELECT 1;", "-- p\nCREATE OR ALTER PROCEDURE p AS SELECT 1;", "ALTER TRIGGER t ON x AFTER INSERT AS SELECT 1;"]) expect(endsStatement(sql), sql).toBe(false);
+  });
+
+  it("prints values the SQL Server way", () => {
+    const at = Object.assign(new Date("2026-01-02T03:04:05.006Z"), { nanosecondsDelta: 0.0001 });
+    expect(mssqlValue(at, { type: "Date" })).toBe("2026-01-02");
+    expect(mssqlValue(at, { type: "DateTime2", scale: 7 })).toBe("2026-01-02 03:04:05.0061000");
+    expect(mssqlValue(at, { type: "DateTime2", scale: 0 })).toBe("2026-01-02 03:04:05");
+    expect(mssqlValue(at, { type: "DateTimeN", dataLength: 8 })).toBe("2026-01-02 03:04:05.006");
+    expect(mssqlValue(at, { type: "DateTimeN", dataLength: 4 })).toBe("2026-01-02 03:04:05");
+    expect(mssqlValue(10, { type: "DecimalN", scale: 2 })).toBe("10.00");
+    expect(mssqlValue(-0.5, { type: "MoneyN" })).toBe("-0.5000");
+    expect(mssqlValue(10, { type: "IntN" })).toBe(10);
+    let rounded = false;
+    mssqlValue(1e17, { type: "NumericN", scale: 2 }, () => (rounded = true));
+    expect(rounded).toBe(true);
+  });
+
+  it("names the engine and what each level allows", () => {
+    expect(engineLabel("mssql")).toBe("SQL Server");
+    const cluster = { name: "x", provider: "container", engine: "mssql" };
+    expect(levelMeaning({ level: "write", allowSchema: false, cluster })).toBe("db_datareader + db_datawriter: SELECT, INSERT, UPDATE, DELETE; no EXECUTE, no schema changes");
   });
 });
 

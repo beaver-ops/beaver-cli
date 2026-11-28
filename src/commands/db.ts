@@ -47,10 +47,10 @@ export const dbList: Command = {
   },
 };
 
-/** The forwards of a row: Postgres' port, or ClickHouse's HTTP + native ones. */
+/** The forwards of a row: the Postgres / SQL Server port, or ClickHouse's HTTP + native ones. */
 export function forwardsOf(row: DbAccessRow, ports: { port?: number; nativePort?: number } = {}): Forward[] {
   const c = row.connect;
-  const out: Forward[] = [{ label: c.engine === "clickhouse" ? "http" : "pg", local: ports.port ?? c.localPort, host: c.clusterHost, port: c.clusterPort }];
+  const out: Forward[] = [{ label: c.engine === "clickhouse" ? "http" : c.engine, local: ports.port ?? c.localPort, host: c.clusterHost, port: c.clusterPort }];
   if (c.engine === "clickhouse" && c.nativePort) out.push({ label: "native", local: ports.nativePort ?? c.localNativePort ?? 19000, host: c.clusterHost, port: c.nativePort });
   return out;
 }
@@ -67,22 +67,35 @@ export function connectionLines(ui: Ui, row: DbAccessRow, rows: DbAccessRow[], p
   const c = row.connect;
   const name = formatDb(row, rows);
   const busy = (p: { local: number; preferred: number }) => (p.local !== p.preferred ? ui.dim(` (${p.preferred} was busy)`) : "");
-  const lines = [`  ${"Host".padEnd(11)}localhost`];
+  // SQL Server clients (SSMS, Azure Data Studio) take host and port together, with a comma.
+  const lines = c.engine === "mssql" ? [] : [`  ${"Host".padEnd(11)}localhost`];
   const main = ports.find((p) => p.label !== "native")!;
   if (c.engine === "clickhouse") {
     const native = ports.find((p) => p.label === "native");
     lines.push(`  ${"HTTP port".padEnd(11)}${String(main.local).padEnd(13)}${ui.dim("(DBeaver, TablePlus, curl, JS/Python clients)")}${busy(main)}`);
     if (native) lines.push(`  ${"Native".padEnd(11)}${String(native.local).padEnd(13)}${ui.dim("(clickhouse-client)")}${busy(native)}`);
+  } else if (c.engine === "mssql") {
+    lines.push(
+      `  ${"Server".padEnd(11)}${`localhost,${main.local}`.padEnd(17)}${ui.dim("(SSMS, Azure Data Studio)")}${busy(main)}`,
+      `  ${"Host".padEnd(11)}localhost`,
+      `  ${"Port".padEnd(11)}${String(main.local).padEnd(17)}${ui.dim("(DBeaver, TablePlus)")}`,
+    );
   } else {
     lines.push(`  ${"Port".padEnd(11)}${main.local}${busy(main)}`);
   }
   lines.push(`  ${"Database".padEnd(11)}${c.database}`, `  ${"User".padEnd(11)}${c.pgUser}`);
   if (c.engine === "pg") lines.push(`  ${"SSL mode".padEnd(11)}${c.sslMode}`);
+  if (c.engine === "mssql") {
+    lines.push(`  ${"Auth".padEnd(11)}SQL Server login`, `  ${"Encrypt".padEnd(11)}on, and tick Trust server certificate ${ui.dim("(it is self-signed)")}`);
+  }
   lines.push(`  ${"Password".padEnd(11)}the one shown when you were granted access ${ui.dim(`· forgot it? beaver db password ${shellArg(name)}`)}`);
   return lines;
 }
 
-function clientHints(ui: Ui, row: DbAccessRow, ports: { local: number; label: string }[]): string[] {
+/** A value of an ADO.NET connection string, quoted when it would end or change it. */
+const connValue = (v: string) => (/[;='"]|^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+
+function clientHints(ui: Ui, row: DbAccessRow, name: string, ports: { local: number; label: string }[]): string[] {
   const c = row.connect;
   const main = ports.find((p) => p.label !== "native")!.local;
   if (c.engine === "clickhouse") {
@@ -90,6 +103,13 @@ function clientHints(ui: Ui, row: DbAccessRow, ports: { local: number; label: st
     return [
       ...(native ? [`  ${ui.dim("clickhouse-client")}  clickhouse-client --host 127.0.0.1 --port ${native} --user ${c.pgUser} --database ${shellArg(c.database)} --password`] : []),
       `  ${ui.dim("curl")}               curl -u ${c.pgUser} 'http://localhost:${main}/?database=${encodeURIComponent(c.database)}' --data-binary 'SELECT 1'`,
+    ];
+  }
+  if (c.engine === "mssql") {
+    return [
+      `  ${ui.dim("sqlcmd")}             sqlcmd -S localhost,${main} -U ${c.pgUser} -d ${shellArg(c.database)} -C`,
+      `  ${ui.dim("Connection string")}  Server=localhost,${main};Database=${connValue(c.database)};User ID=${c.pgUser};Encrypt=True;TrustServerCertificate=True`,
+      `  ${ui.dim("No client needed")}   beaver db shell ${shellArg(name)}`,
     ];
   }
   return [`  ${ui.dim("psql")}  psql "postgresql://${encodeURIComponent(c.pgUser)}@localhost:${main}/${encodeURIComponent(c.database)}?sslmode=${c.sslMode}"`];
@@ -181,10 +201,10 @@ export const dbConnect: Command = {
   group: "Databases",
   usage: "db connect <db>…",
   summary: "Open a tunnel and print how to connect (Ctrl+C to close)",
-  help: "Keeps a tunnel through the DB gateway open on localhost until Ctrl+C. Point DBeaver, TablePlus, psql,\nclickhouse-client or your app at the Host / Port it prints. The usual ports are 15432 (Postgres) and\n18123 / 19000 (ClickHouse); a busy one moves to the next free port. Several databases at once:\nbeaver db connect shop_db saas (databases on the same server share a port).\n\nThe ports stay open when the connection drops (sleep, Wi-Fi change, gateway restart): it reconnects\nby itself, and apps connecting meanwhile wait for it. It stops when your access ends.",
+  help: "Keeps a tunnel through the DB gateway open on localhost until Ctrl+C. Point DBeaver, TablePlus, SSMS,\npsql, sqlcmd, clickhouse-client or your app at the Host / Port it prints. The usual ports are 15432\n(Postgres), 11433 (SQL Server) and 18123 / 19000 (ClickHouse); a busy one moves to the next free port.\nSQL Server: encryption on, trust the server certificate (sqlcmd -C). Several databases at once:\nbeaver db connect shop_db saas (databases on the same server share a port).\n\nThe ports stay open when the connection drops (sleep, Wi-Fi change, gateway restart): it reconnects\nby itself, and apps connecting meanwhile wait for it. It stops when your access ends.",
   args: [1, 20],
   flags: [
-    { name: "port", value: "port", help: "Local port (Postgres, or ClickHouse HTTP); one database only" },
+    { name: "port", value: "port", help: "Local port (Postgres, SQL Server, or ClickHouse HTTP); one database only" },
     { name: "native-port", value: "port", help: "Local port for ClickHouse's native protocol; one database only" },
   ],
   async run(ctx, ui, { args, flags }) {
@@ -266,7 +286,7 @@ export const dbConnect: Command = {
         if (rows.length > 1) ui.out(`${ui.bold(formatDb(row, access.rows))}  ${ui.dim(`${engineLabel(row.cluster.engine)} · ${placeLabel(row)}`)}`);
         for (const l of connectionLines(ui, row, access.rows, open)) ui.out(l);
         ui.out();
-        for (const l of clientHints(ui, row, open)) ui.out(l);
+        for (const l of clientHints(ui, row, formatDb(row, access.rows), open)) ui.out(l);
         if (row.expiresAt) {
           ui.out();
           ui.out(ui.dim(`Your ${row.level} access ends ${shortDate(row.expiresAt, ctx.now())}.`));
@@ -309,7 +329,9 @@ export function accessLines(ui: Ui, row: DbAccessRow, now: Date): string[] {
     lines.push(`${label("Granted")}${fullDate(row.grantedAt)}${by}`);
   }
   if (row.lastConnectedAt !== undefined) lines.push(`${label("Last used")}${row.lastConnectedAt ? `${fullDate(row.lastConnectedAt)} ${ui.dim(`(${relativeTime(row.lastConnectedAt, now)})`)}` : ui.dim("never")}`);
-  if (row.expiresAt) lines.push(ui.dim(`  Need it longer, or more than ${levelLabel(row)}? Ask a workspace admin (Database access in Beaver Ops).`));
+  // Write is the most SQL Server access gives.
+  const more = row.cluster.engine === "mssql" && row.level === "write" ? "" : `, or more than ${levelLabel(row)}`;
+  if (row.expiresAt) lines.push(ui.dim(`  Need it longer${more}? Ask a workspace admin (Database access in Beaver Ops).`));
   return lines;
 }
 
@@ -318,7 +340,7 @@ export const dbInfo: Command = {
   group: "Databases",
   usage: "db info <db>",
   summary: "Your access (level, expiry, granted by) and connection details",
-  help: "Shows what you may do on the database (level, in SQL terms), when your access ends (your local time),\nwho granted it and when you last used it, then the Host / Port / User for DBeaver, TablePlus or your app\n(they work while beaver db connect runs). --json prints all of it, times in UTC.",
+  help: "Shows what you may do on the database (level, in SQL terms), when your access ends (your local time),\nwho granted it and when you last used it, then the Host / Port / User for DBeaver, TablePlus, SSMS or your app\n(they work while beaver db connect runs). --json prints all of it, times in UTC.",
   args: 1,
   flags: [{ name: "json", help: "Print JSON" }],
   async run(ctx, ui, { args, flags }) {
