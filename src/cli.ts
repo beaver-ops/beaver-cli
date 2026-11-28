@@ -8,7 +8,8 @@ import { VERSION } from "./version";
 
 export type FlagSpec = { name: string; short?: string; value?: string; help: string };
 
-export type Parsed = { args: string[]; flags: Record<string, string | boolean> };
+/** `command`: what follows `--`, for a command that keeps it apart (`separator`). */
+export type Parsed = { args: string[]; flags: Record<string, string | boolean>; command?: string[] };
 
 export type Command = {
   /** `login`, `db connect`. */
@@ -23,17 +24,24 @@ export type Command = {
   flags?: FlagSpec[];
   /** Positional arguments: exact count, or [min, max]. */
   args?: number | [number, number];
+  /** What follows `--` is a command to run (`input.command`), not more arguments. */
+  separator?: boolean;
   run: (ctx: Context, ui: Ui, input: Parsed) => Promise<number>;
 };
 
 const GLOBAL_FLAGS: FlagSpec[] = [{ name: "help", short: "h", help: "Show help for the command" }];
 
-export function parseFlags(tokens: string[], specs: FlagSpec[]): Parsed {
+export function parseFlags(tokens: string[], specs: FlagSpec[], separator = false): Parsed {
   const all = [...specs, ...GLOBAL_FLAGS];
   const args: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  let command: string[] | undefined;
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
+    if (t === "--" && separator) {
+      command = tokens.slice(i + 1);
+      break;
+    }
     if (t === "--") {
       args.push(...tokens.slice(i + 1));
       break;
@@ -54,7 +62,7 @@ export function parseFlags(tokens: string[], specs: FlagSpec[]): Parsed {
       flags[spec.name] = value;
     } else flags[spec.name] = true;
   }
-  return { args, flags };
+  return { args, flags, ...(command && { command }) };
 }
 
 export class Cli {
@@ -90,6 +98,13 @@ export class Cli {
         "",
         "<db> is a database name (orders_db), or project/env/db when the name is ambiguous",
         "(orders/production/orders_db). Run `beaver db list` to see them.",
+      );
+    }
+    if (this.commands.some((c) => c.name === "ssh")) {
+      lines.push(
+        "",
+        "<server> is a project, project/env or project/env/machine (or component):",
+        "storefront/production. Run `beaver ssh list` to see them.",
       );
     }
     lines.push("", "Help for one command: beaver help <command>, or add --help (-h): beaver db connect -h");
@@ -156,14 +171,15 @@ export class Cli {
         }
         throw this.unknown(argv);
       }
-      const parsed = parseFlags(hit.rest, hit.command.flags ?? []);
+      const parsed = parseFlags(hit.rest, hit.command.flags ?? [], hit.command.separator);
       if (parsed.flags.help) {
         ui.out(this.commandHelp(hit.command));
         return 0;
       }
       const [min, max] = typeof hit.command.args === "number" ? [hit.command.args, hit.command.args] : (hit.command.args ?? [0, 0]);
       if (parsed.args.length < min || parsed.args.length > max) {
-        throw new CliError(`Usage: beaver ${hit.command.usage}${parsed.args.length < min ? "" : ` (unexpected ${JSON.stringify(parsed.args[max])})`}. More: beaver ${hit.command.name} --help`, 2);
+        const extra = parsed.args.length < min ? "" : ` (unexpected ${JSON.stringify(parsed.args[max])}${hit.command.separator ? "; a command to run goes after --" : ""})`;
+        throw new CliError(`Usage: beaver ${hit.command.usage}${extra}. More: beaver ${hit.command.name} --help`, 2);
       }
       return await hit.command.run(ctx, ui, parsed);
     } catch (err) {
