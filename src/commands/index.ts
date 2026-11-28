@@ -4,7 +4,7 @@ import { dbConnect, dbInfo, dbList } from "./db";
 import { doctor } from "./doctor";
 import { dbPasswordCommand } from "./password";
 import { dbQuery, dbShell } from "./sql";
-import { sshList } from "./ssh";
+import { ssh, sshList } from "./ssh";
 import { update } from "./update";
 
 export const helpCommand: Command = {
@@ -17,4 +17,4 @@ export const helpCommand: Command = {
   run: async () => 0,
 };
 
-export const COMMANDS: Command[] = [login, logout, whoami, dbList, dbConnect, dbShell, dbQuery, dbInfo, dbPasswordCommand, sshList, doctor, update, helpCommand];
+export const COMMANDS: Command[] = [login, logout, whoami, dbList, dbConnect, dbShell, dbQuery, dbInfo, dbPasswordCommand, ssh, sshList, doctor, update, helpCommand];

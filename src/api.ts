@@ -90,12 +90,19 @@ export type SshEnvironment = {
 /** `GET /api/cli/ssh/targets`: the environments of the person's projects, in workspaces with Server Access. */
 export type SshTargets = { environments: SshEnvironment[]; minCliVersion?: string };
 
+/** `POST /api/cli/ssh/sessions`. `exec`: one command, Droplets only. */
+export type SshSessionRequest = { environmentId: string; target: string; level: ServerAccessLevel; mode: "shell" | "exec"; source: "cli" };
+/** The gateway to connect to and the one-time ticket (60 s, single use) to say there. */
+export type SshSession = { sessionId: string; ticket: string; url: string };
+
 /** An answer of the API that wasn't 2xx. */
 export class ApiError extends CliError {
   constructor(
     public readonly status: number,
     public readonly code: string,
     message: string,
+    /** The whole `error` object: some codes say more (`reason`, `endedAt`). */
+    public readonly details: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -140,7 +147,7 @@ export class Api {
     if (res.status === 401 && this.token) throw new NotSignedInError("Your CLI session ended (signed out, revoked or unused for 90 days). Run: beaver login");
     if (res.status === 401) throw new NotSignedInError();
     if (code === "cli_not_allowed") throw new ApiError(res.status, code, "This Beaver Ops refuses this CLI request. Run: beaver update");
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, data.error);
   }
 
   /** The person's databases; 404 = Database access isn't on for any of their workspaces. */
@@ -161,6 +168,10 @@ export class Api {
     });
     assertVersion(targets.minCliVersion);
     return targets;
+  }
+
+  openSshSession(request: SshSessionRequest): Promise<SshSession> {
+    return this.request<SshSession>("POST", "/api/cli/ssh/sessions", request);
   }
 
   async session(): Promise<Session> {

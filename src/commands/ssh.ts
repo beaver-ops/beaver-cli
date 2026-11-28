@@ -1,9 +1,14 @@
-// beaver ssh list.
+// beaver ssh <server> / ssh list.
+import { ApiError, type Api, type SshSession, type SshTarget } from "../api";
 import type { Command } from "../cli";
+import type { Context } from "../context";
+import { CliError } from "../errors";
 import { expiryLabel } from "../format";
+import { MAX_COMMAND_LENGTH, type ServerAccessLevel } from "../lib/server-access/protocol";
 import { signedInApi } from "../session";
-import { listRows, placeName, shortLevels, type Server } from "../ssh/servers";
-import { table } from "../ui";
+import { runSession, type SessionResult } from "../ssh/connect";
+import { fullName, listName, listRows, matchServers, noAccess, placeName, shortLevels, type Server } from "../ssh/servers";
+import { table, type Ui } from "../ui";
 
 /** `admin, always`, `never` (a grant without an end), else when the grant ends. */
 function endsLabel(s: Server, now: Date): string {
@@ -53,5 +58,183 @@ export const sshList: Command = {
     ui.out(ui.bold(lines[0]));
     for (const l of lines.slice(1)) ui.out(l);
     return 0;
+  },
+};
+
+/** The next line typed; null when stdin ends first. */
+function readLine(ctx: Context): Promise<string | null> {
+  return new Promise((resolve) => {
+    const done = (line: string | null) => {
+      ctx.stdin.off("data", onData);
+      ctx.stdin.off("end", onEnd);
+      ctx.stdin.pause();
+      resolve(line);
+    };
+    const onData = (b: Buffer) => done(b.toString().split(/\r?\n/)[0].trim());
+    const onEnd = () => done(null);
+    ctx.stdin.on("data", onData);
+    ctx.stdin.on("end", onEnd);
+    ctx.stdin.resume();
+  });
+}
+
+/**
+ * The one server meant: asked by number when an environment has several machines / components and
+ * there is someone to ask, else the names to use are listed.
+ */
+async function chooseServer(ctx: Context, ui: Ui, input: string, matches: Server[]): Promise<{ server: Server; asked: boolean }> {
+  if (matches.length === 1) return { server: matches[0], asked: false };
+  const names = (of: (s: Server) => string) => [...new Set(matches.map(of))].map((n) => `    ${n}`).join("\n");
+  const several = (list: string) => new CliError(`${JSON.stringify(input)} matches more than one server:\n${list}\n  Run beaver ssh with one of these names.`);
+  if (new Set(matches.map((s) => `${s.env.projectSlug}/${s.env.slug}`)).size > 1) throw several(names(listName));
+  if (!ctx.stdin.isTTY) throw several(names(fullName));
+
+  const twoWorkspaces = new Set(matches.map((s) => s.env.environmentId)).size > 1;
+  const what = matches.every((s) => s.target.kind === "component") ? "components" : "machines";
+  ui.err(`${placeName(matches[0].env)} has ${matches.length} ${what}:`);
+  const rows = matches.map((s, i) => [`  ${i + 1}`, s.target.name, s.target.ip ?? "", twoWorkspaces ? (s.env.workspaceName ?? "") : ""]);
+  for (const line of table(["", "", "", ""], rows).slice(1)) ui.err(line);
+  for (;;) {
+    ctx.stderr.write(`Which one? [1-${matches.length}]: `);
+    const answer = await readLine(ctx);
+    if (!answer) throw new CliError("No server picked.");
+    const n = Number(answer);
+    if (Number.isInteger(n) && n >= 1 && n <= matches.length) return { server: matches[n - 1], asked: true };
+  }
+}
+
+/** Deploy user unless `--root`; a component has only its container. Never Root unasked. */
+function chooseLevel(s: Server, root: boolean, command: string | undefined): ServerAccessLevel {
+  if (s.target.kind === "component") {
+    if (root) throw new CliError("--root is for Droplets: on App Platform you get the component's own shell.", 2);
+    if (command !== undefined) throw new CliError(`Running one command isn't supported on App Platform yet. Open a shell: beaver ssh ${fullName(s)}`);
+  }
+  const level = s.target.kind === "component" ? "container" : root ? "root" : "deploy";
+  if (s.target.levels.includes(level)) return level;
+  if (level === "root") throw new CliError(`Your access to ${placeName(s.env)} doesn't include Root. Connect without --root, or ask a workspace admin for a Root grant.`);
+  throw new CliError(`Your access to ${placeName(s.env)} doesn't include ${level === "deploy" ? "Deploy user. Add --root" : "its containers"}.`);
+}
+
+async function openSession(api: Api, s: Server, level: ServerAccessLevel, mode: "shell" | "exec", now: Date): Promise<SshSession> {
+  try {
+    return await api.openSshSession({ environmentId: s.env.environmentId, target: s.target.ref, level, mode, source: "cli" });
+  } catch (err) {
+    if (!(err instanceof ApiError)) throw err;
+    if (err.status === 404) throw new CliError("That server isn't available to you any more. Run: beaver ssh list");
+    const { reason, endedAt } = err.details;
+    // The access changed since the list: said the same way.
+    if (err.code === "no_server_access" && (reason === "no_grant" || reason === "grant_expired" || reason === "machine" || reason === "own_machine")) {
+      const target: SshTarget = { ...s.target, levels: [], via: null, denial: reason as SshTarget["denial"], expiresAt: typeof endedAt === "string" ? endedAt : null };
+      throw noAccess([s.env], [{ env: s.env, target }], now);
+    }
+    throw err;
+  }
+}
+
+function accessLabel(s: Server, level: ServerAccessLevel, now: Date): string {
+  const name = level === "deploy" ? "Deploy user" : level === "root" ? "Root" : "Container";
+  if (s.target.via === "admin") return `${name} (admin)`;
+  return `${name} (${s.target.expiresAt ? `grant, ends ${expiryLabel(s.target.expiresAt, now)}` : "grant"})`;
+}
+
+/** What an interactive shell says before it hands the terminal over. */
+function announce(ui: Ui, s: Server, level: ServerAccessLevel, asked: boolean, now: Date): void {
+  const where = s.target.ip ?? placeName(s.env);
+  ui.err(`→ Access: ${accessLabel(s, level, now)}`);
+  ui.err(`→ Connecting to ${s.target.name} (${where})`);
+  if (asked) ui.err(ui.dim(`  Next time you can name it directly:\n  beaver ssh ${fullName(s)} goes straight there.`));
+  const warning = s.target.kind === "component" ? "Files you change are lost on the next deploy." : "Changes made by hand on this server can be overwritten by the next deploy.";
+  ui.err(ui.yellow(`! ${warning}`));
+}
+
+/** `4 min`, `1 h 5 min`, `12 s`. */
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+}
+
+/** The gateway's words without anything that would drive the terminal. */
+const plain = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ");
+
+/** Why it ended, and the exit code: the command's own, 255 (as `ssh`) when the session itself failed. */
+function report(ctx: Context, ui: Ui, { end, openMs }: SessionResult, mode: "shell" | "exec"): number {
+  const shell = mode === "shell";
+  const closing = () => {
+    if (shell && openMs !== null) ui.err(ui.dim(`Session closed · ${duration(openMs)}`));
+  };
+  // The server's prompt may still be on the line.
+  const newLine = () => {
+    if (shell && openMs !== null && ctx.stdin.isTTY) ctx.stderr.write("\r\n");
+  };
+  if (end.type === "exit") {
+    closing();
+    return end.code;
+  }
+  if (end.type === "interrupted") {
+    newLine();
+    closing();
+    return 130;
+  }
+  newLine();
+  if (end.type === "closed" && end.reason === "user" && shell) {
+    closing();
+    return 0;
+  }
+  const hint = end.type === "error" && end.code === "invalid_ticket" ? " Run the command again." : end.type === "error" && end.code === "unsupported_version" ? " Run: beaver update" : "";
+  ui.fail(`${plain(end.message)}${hint}`);
+  closing();
+  return 255;
+}
+
+export const ssh: Command = {
+  name: "ssh",
+  group: "Servers",
+  usage: "ssh <server>",
+  summary: "Open a shell on a server, or run one command",
+  help: [
+    "beaver ssh <server> [--root] [-- <command>]",
+    "",
+    "Connects through the Beaver Ops SSH gateway: no SSH key or IP address needed. <server> is a project,",
+    "project/env or project/env/machine (App Platform: project/env/component). You connect as Deploy user;",
+    "--root connects as Root (admins and Root grants). Typed commands are not recorded.",
+    "",
+    "After -- comes one command, run without a terminal: its output and exit code are yours, and stdin can be",
+    "piped in. Words are joined with spaces and read by the server's shell, as with ssh.",
+    "  beaver ssh storefront/production -- docker compose ps",
+    "Not on App Platform yet.",
+    "",
+    "A session closes after 15 minutes without input (a command: without input or output). Exit code 255: the",
+    "session itself failed or was closed.",
+  ].join("\n"),
+  args: 1,
+  separator: true,
+  flags: [{ name: "root", help: "Connect as Root instead of Deploy user" }],
+  async run(ctx, ui, { args, flags, command: words }) {
+    // As ssh does: one string, for the server's shell.
+    const command = words?.join(" ");
+    if (command !== undefined && !command.trim()) throw new CliError("Nothing to run after --. Usage: beaver ssh <server> -- <command>", 2);
+    if (command !== undefined && command.length > MAX_COMMAND_LENGTH) throw new CliError(`The command is too long (${MAX_COMMAND_LENGTH} characters at most). Pipe a script instead: beaver ssh <server> -- sh < script.sh`, 2);
+    const mode = command === undefined ? "shell" : "exec";
+    const api = await signedInApi(ctx);
+    const { environments } = await api.sshTargets();
+    const { server, asked } = await chooseServer(ctx, ui, args[0], matchServers(environments, args[0], ctx.now()));
+    const level = chooseLevel(server, !!flags.root, command);
+    const session = await openSession(api, server, level, mode, ctx.now());
+    // One command prints only what the command prints.
+    if (mode === "shell") announce(ui, server, level, asked, ctx.now());
+    const result = await runSession(ctx, {
+      url: session.url,
+      ticket: session.ticket,
+      command,
+      onIdleWarning: (secondsLeft, idleMs) => {
+        const quiet = Math.max(1, Math.round((idleMs - secondsLeft * 1000) / 60_000));
+        const text = `Disconnects in ${secondsLeft} seconds. No input${mode === "exec" ? " or output" : ""} for ${quiet} minute${quiet === 1 ? "" : "s"}.${mode === "shell" ? " Press any key to stay connected." : ""}`;
+        // The terminal may be in raw mode: \r\n.
+        ctx.stderr.write(`${mode === "shell" ? "\r\n" : ""}${ui.yellow(`! ${text}`)}\r\n`);
+      },
+    });
+    return report(ctx, ui, result, mode);
   },
 };
