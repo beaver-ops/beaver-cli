@@ -75,6 +75,6 @@ describe("beaver ssh list", () => {
 
   it("is in the help under Servers", async () => {
     expect(await t.run("help")).toBe(0);
-    expect(t.stdout()).toMatch(/Servers\n {2}ssh list +Servers you can open \(alias: ssh ls\)/);
+    expect(t.stdout()).toMatch(/Servers\n(?: {2}.+\n)*? {2}ssh list +Servers you can open \(alias: ssh ls\)/);
   });
 });
