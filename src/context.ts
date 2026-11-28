@@ -4,7 +4,7 @@ import { hostname } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import type { SecretStore } from "./credentials";
 
-export type Output = Writable & { isTTY?: boolean; columns?: number };
+export type Output = Writable & { isTTY?: boolean; columns?: number; rows?: number };
 export type Input = Readable & { isTTY?: boolean; setRawMode?: (mode: boolean) => unknown };
 
 export type Context = {
