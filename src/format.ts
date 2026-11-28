@@ -1,7 +1,8 @@
 // How rows read in the terminal: engine names, levels, expiry ("11 Dec", "in 6 days"), status.
 import type { DbAccessRow } from "./api";
 
-export const engineLabel = (engine: string) => (engine === "clickhouse" ? "ClickHouse" : engine === "pg" ? "Postgres" : engine);
+const ENGINE_LABELS: Record<string, string> = { pg: "Postgres", mssql: "SQL Server", clickhouse: "ClickHouse" };
+export const engineLabel = (engine: string) => ENGINE_LABELS[engine] ?? engine;
 
 export const levelLabel = (row: Pick<DbAccessRow, "level" | "allowSchema">) => (row.level === "write" ? (row.allowSchema ? "write+schema" : "write") : "read");
 
@@ -39,6 +40,12 @@ export function relativeTime(iso: string, now: Date): string {
 
 /** What the level lets the person do, in SQL words. */
 export function levelMeaning(row: Pick<DbAccessRow, "level" | "allowSchema" | "cluster">): string {
+  // SQL Server's two levels are database roles; neither runs procedures or changes the schema.
+  if (row.cluster.engine === "mssql") {
+    return row.level === "write"
+      ? "db_datareader + db_datawriter: SELECT, INSERT, UPDATE, DELETE; no EXECUTE, no schema changes"
+      : "db_datareader: SELECT only; no INSERT / UPDATE / DELETE, no EXECUTE, no schema changes";
+  }
   if (row.level === "read") return "SELECT only: no INSERT / UPDATE / DELETE, no schema changes";
   if (row.cluster.engine === "clickhouse") return "SELECT, INSERT, ALTER … UPDATE / DELETE, CREATE / DROP TABLE";
   return row.allowSchema ? "SELECT, INSERT, UPDATE, DELETE + schema changes (CREATE / ALTER / DROP)" : "SELECT, INSERT, UPDATE, DELETE: no schema changes";

@@ -21,7 +21,7 @@ for t in "${targets[@]}"; do
   exe=""
   [[ $t == windows-* ]] && exe=.exe
   out="build/bin/beaver-$t$exe"
-  bun build src/main.ts --compile --minify --target="bun-$t" --outfile "$out"
+  bun scripts/compile.mjs "$t" "$out"
   stage=$(mktemp -d)
   cp "$out" "$stage/beaver$exe"
   chmod 755 "$stage/beaver$exe"

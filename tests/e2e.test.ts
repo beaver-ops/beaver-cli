@@ -11,6 +11,7 @@ import { DbGateway } from "./gateway";
 import { CLUSTER, FakeBeaver, FakeGatewayApi, fakeClickhouse, fakePostgres, freePort, keyPair, roundTrip } from "./fakes";
 import { VERSION } from "../src/version";
 import { testCli, type TestCli } from "./helpers";
+import { mssqlFixture, mssqlServer, type MssqlFixture } from "./mssql-server";
 
 describe("beaver CLI end to end through the DB gateway", () => {
   const hostKey = keyPair();
@@ -28,6 +29,8 @@ describe("beaver CLI end to end through the DB gateway", () => {
   const postgres = fakePostgres("pg-secret");
   let chPort = 0;
   let pgPort = 0;
+  /** A real SQL Server, when the environment names one (tests/mssql-server.ts). */
+  let ms: MssqlFixture;
   const listen = async (server: NetServer | HttpServer) => {
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     return (server.address() as AddressInfo).port;
@@ -38,8 +41,10 @@ describe("beaver CLI end to end through the DB gateway", () => {
     echoPort = await listen(echo);
     chPort = await listen(clickhouse.server);
     pgPort = await listen(postgres.server);
-  });
+    if (mssqlServer) ms = await mssqlFixture();
+  }, 60_000);
   afterAll(async () => {
+    await ms?.drop();
     await new Promise<void>((r) => echo.close(() => r()));
     clickhouse.server.close();
     postgres.server.close();
@@ -52,6 +57,12 @@ describe("beaver CLI end to end through the DB gateway", () => {
   };
   const clickhouseRow = async () => row("saas", { engine: "clickhouse", clusterPort: chPort, localPort: await freePort(), sslMode: "disable" }, { cluster: { name: "analytics", provider: "do", engine: "clickhouse" } });
   const postgresRow = async () => row("orders_db", { clusterPort: pgPort, localPort: await freePort(), sslMode: "disable" }, { cluster: { name: "orders-db", provider: "do", engine: "pg" } });
+  const mssqlRow = async (who: "reader" | "writer" = "writer", port = mssqlServer!.port, database = ms.database, user = ms[who]) =>
+    row(
+      database,
+      { engine: "mssql", clusterPort: port, localPort: await freePort(), sslMode: "require", pgUser: user },
+      { cluster: { name: "plm-mssql", provider: "container", engine: "mssql" }, level: who === "reader" ? "read" : "write", login: { id: `l_${who}`, pgUser: user, status: "active" } },
+    );
   /** Piped stdin for the next command (ended, unless no text). */
   const input = (text?: string) => {
     const s = new PassThrough();
@@ -66,7 +77,7 @@ describe("beaver CLI end to end through the DB gateway", () => {
     gateway = new DbGateway({
       hostKeys: [hostKey.private],
       api: new FakeGatewayApi(beaver),
-      allowedPorts: [echoPort, chPort, pgPort],
+      allowedPorts: [echoPort, chPort, pgPort, ...(mssqlServer ? [mssqlServer.port] : [])],
       recheckMs: 200,
       testResolve: async (host) => (host === CLUSTER ? ["127.0.0.1"] : []),
       testAllowAddresses: ["127.0.0.1"],
@@ -398,6 +409,177 @@ describe("beaver CLI end to end through the DB gateway", () => {
     expect(t.stderr()).toContain('Without it: beaver db query orders_db "SELECT …"');
   });
 
+  it("db connect / info / list on SQL Server: sqlcmd, app fields with Trust server certificate, connection string", async () => {
+    const msRow = await mssqlRow("reader", echoPort, "PlmDb", "u_son");
+    const local = (msRow.connect as unknown as { localPort: number }).localPort;
+    beaver.more = [{ ...msRow, expiresAt: new Date(Date.now() + 3 * 86_400_000).toISOString() }];
+    expect(await t.run("login", "--no-browser")).toBe(0);
+    t.reset();
+    expect(await t.run("db", "list")).toBe(0);
+    expect(t.stdout()).toMatch(/PlmDb\s+SQL Server\s+Shop · Production\s+read/);
+    t.reset();
+    expect(await t.run("db", "info", "PlmDb")).toBe(0);
+    expect(t.stdout()).toContain("PlmDb  SQL Server · Shop · Production");
+    expect(t.stdout()).toContain("(db_datareader: SELECT only; no INSERT / UPDATE / DELETE, no EXECUTE, no schema changes)");
+    expect(t.stdout()).toContain(`Server     localhost,${local}`);
+    t.reset();
+    const run = t.start("db", "connect", "PlmDb");
+    await t.waitFor(/beaver db shell PlmDb/);
+    const out = t.stdout();
+    expect(out).toContain(`Server     localhost,${local}`);
+    expect(out).toContain(`Port       ${local}`);
+    expect(out).toContain("Auth       SQL Server login");
+    expect(out).toContain("Encrypt    on, and tick Trust server certificate");
+    expect(out).toContain(`sqlcmd -S localhost,${local} -U u_son -d PlmDb -C`);
+    expect(out).toContain(`Server=localhost,${local};Database=PlmDb;User ID=u_son;Encrypt=True;TrustServerCertificate=True`);
+    expect(out).not.toContain("psql");
+    expect(out).not.toContain("SSL mode");
+    expect(await roundTrip(local, "ping")).toBe("ping");
+    run.interrupt();
+    expect(await run.done).toBe(0);
+  });
+
+  describe.skipIf(!mssqlServer)("on a real SQL Server", () => {
+    const login = async (who: "reader" | "writer" = "writer") => {
+      beaver.more = [await mssqlRow(who)];
+      expect(await t.run("login", "--no-browser")).toBe(0);
+      t.ctx.env.BEAVER_DB_PASSWORD = ms.password;
+      t.reset();
+    };
+    const query = async (sql: string, ...flags: string[]) => {
+      t.reset();
+      return t.run("db", "query", ms.database, sql, ...flags);
+    };
+
+    it("db query: formats, types, writes, PRINT, GO batches, several result sets", async () => {
+      await login();
+      expect(await query("SELECT id, name, total FROM orders ORDER BY id", "-f", "table")).toBe(0);
+      expect(t.stdout()).toMatch(/1 {2}│ alice +│ 10\.00\n2 {2}│ Trần, "bé" +│ NULL\n\(2 rows\)\n$/);
+      expect(await query("SELECT id, name, total FROM orders ORDER BY id", "-f", "csv")).toBe(0);
+      expect(t.stdout()).toBe('id,name,total\n1,alice,10.00\n2,"Trần, ""bé""",\n');
+      expect(await query("SELECT id, total FROM orders ORDER BY id")).toBe(0);
+      expect(t.stdout()).toBe("id\ttotal\n1\t10.00\n2\t\\N\n");
+
+      expect(
+        await query(
+          `SELECT CAST('2026-03-04' AS date) AS d, CAST('2026-03-04 05:06:07.1234567' AS datetime2(7)) AS d2, CAST('2026-03-04 05:06:07.120' AS datetime) AS dt,
+            CAST('2026-03-04 05:06' AS smalldatetime) AS sdt, CAST('23:59:58.5' AS time(2)) AS t, CAST('2026-03-04 05:06:07 +07:00' AS datetimeoffset(0)) AS dto,
+            CAST(9223372036854775807 AS bigint) AS big, CAST(12.5 AS money) AS m, CAST(123456789012345678.12 AS decimal(20,2)) AS huge, CAST(1 AS bit) AS b,
+            0xDEADBEEF AS bin, CAST(NULL AS int) AS n, 1, 2`,
+          "-f",
+          "json",
+        ),
+      ).toBe(0);
+      const [row] = JSON.parse(t.stdout()) as Record<string, unknown>[];
+      expect(row).toMatchObject({
+        d: "2026-03-04",
+        d2: "2026-03-04 05:06:07.1234567",
+        dt: "2026-03-04 05:06:07.120",
+        sdt: "2026-03-04 05:06:00",
+        t: "23:59:58.50",
+        dto: "2026-03-03 22:06:07 +00:00",
+        big: "9223372036854775807",
+        m: "12.5000",
+        b: true,
+        bin: "\\xdeadbeef",
+        n: null,
+        "(No column name)": 1,
+        "(No column name) 2": 2,
+      });
+      expect(t.stderr()).toContain("Rounded: huge has more digits than the driver keeps.");
+
+      expect(await query("UPDATE orders SET total = 10 WHERE id = 1")).toBe(0);
+      expect(t.stdout()).toBe("(1 row affected)\n");
+      // Temporary tables and PRINT in one batch; a GO script runs batch by batch.
+      expect(await query("CREATE TABLE #x (a int);\nINSERT INTO #x VALUES (1), (2);\nPRINT 'hello';\nSELECT SUM(a) AS s FROM #x;", "-f", "csv")).toBe(0);
+      expect(t.stdout()).toBe("s\n3\n");
+      expect(t.stderr()).toContain("hello");
+      input("SELECT 1 AS a\nGO\nSELECT 'GO\nGO' AS b;\ngo\n");
+      expect(await query("-", "-f", "csv")).toBe(0);
+      expect(t.stdout()).toBe('a\n1\nb\n"GO\nGO"\n');
+      expect(await query("SELECT 1 AS a; SELECT 2 AS b", "-f", "csv")).toBe(0);
+      expect(t.stdout()).toBe("b\n2\n");
+      expect(t.stderr()).toContain("2 result sets: printing the last one");
+      expect(await query("SELECT 1 AS a; SELECT 2 AS b", "-f", "table")).toBe(0);
+      expect(t.stdout()).toBe("a\n─\n1\n(1 row)\n\nb\n─\n2\n(1 row)\n");
+      expect(await query("SELECT id FROM orders WHERE id > 99", "-f", "csv")).toBe(0);
+      expect(t.stdout()).toBe("id\n");
+      // Longer than one TDS packet, and more rows than one.
+      expect(await query("SELECT TOP 5000 REPLICATE(N'ư', 100) AS v FROM sys.all_objects a CROSS JOIN sys.all_objects b", "-f", "csv")).toBe(0);
+      expect(t.stdout().split("\n")).toHaveLength(5002);
+    }, 60_000);
+
+    it("db query: errors, and what each level refuses", async () => {
+      await login("reader");
+      expect(await query("SELEC 1")).toBe(1);
+      expect(t.stderr()).toMatch(/\(Msg \d+, line 1\)/);
+      expect(await query("UPDATE orders SET total = 1")).toBe(1);
+      expect(t.stderr()).toContain("The UPDATE permission was denied");
+      expect(await query("EXEC all_orders")).toBe(1);
+      expect(t.stderr()).toContain("The EXECUTE permission was denied");
+      expect(await query("CREATE TABLE nope (a int)")).toBe(1);
+      expect(t.stderr()).toContain("CREATE TABLE permission denied");
+      // The first failing batch stops a script.
+      expect(await query("SELECT 1 AS a\nGO\nSELECT * FROM missing\nGO\nSELECT 3 AS c", "-f", "csv")).toBe(1);
+      expect(t.stdout()).toBe("a\n1\n");
+      expect(t.stderr()).toContain("Invalid object name 'missing'.");
+    }, 60_000);
+
+    it("db query: a refused password is said and forgotten; a database the login can't open isn't a password problem", async () => {
+      await login();
+      const saved = `127.0.0.1:${apiPort}/db-login/l_writer`;
+      expect(await query("SELECT 1", "--remember")).toBe(0);
+      expect(t.store.secrets.get(saved)).toBe(ms.password);
+      delete t.ctx.env.BEAVER_DB_PASSWORD;
+      t.store.secrets.set(saved, "old");
+      expect(await query("SELECT 1")).toBe(1);
+      expect(t.stderr()).toContain(`SQL Server refused the password of ${ms.writer}. The saved one was removed from this machine. Forgot it? beaver db password ${ms.database}`);
+      expect(t.store.secrets.has(saved)).toBe(false);
+
+      const other = await mssqlRow("writer", mssqlServer!.port, "not_there");
+      beaver.more = [other];
+      t.store.secrets.set(saved, ms.password);
+      t.reset();
+      expect(await t.run("db", "query", "not_there", "SELECT 1")).toBe(1);
+      expect(t.stderr()).toContain('Cannot open database "not_there"');
+      expect(t.store.secrets.has(saved)).toBe(true);
+    }, 60_000);
+
+    it("db shell: piped scripts split at GO, goes on after a failed batch and exits 1", async () => {
+      await login();
+      input("DECLARE @n int = 2;\nSELECT @n AS n;\nGO\nSELEC oops\nGO\nSELECT 1 AS a; SELECT 2 AS b\n");
+      expect(await t.run("db", "shell", ms.database, "-f", "csv")).toBe(1);
+      expect(t.stdout()).toBe("n\n2\na\n1\n\nb\n2\n");
+      expect(t.stderr()).toContain("(Msg ");
+      input("SELECT DB_NAME() AS db\nGO\nquit\nSELECT 9\n");
+      t.reset();
+      expect(await t.run("db", "shell", ms.database, "-f", "csv")).toBe(0);
+      expect(t.stdout()).toBe(`db\n${ms.database}\n`);
+    }, 60_000);
+
+    it("db shell, typed: ; runs a statement, blocks wait for GO, Ctrl+C cancels the running query", async () => {
+      await login();
+      const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin });
+      t.ctx.stdin = stdin;
+      const run = t.start("db", "shell", ms.database, "-f", "csv");
+      await t.waitFor(/> /, 15_000);
+      stdin.write("SELECT 40 + 2\r AS answer;\r");
+      await t.waitFor(/answer\n42\n/);
+      stdin.write("DECLARE @x int = 7;\rSELECT @x AS x;\rGO\r");
+      await t.waitFor(/x\n7\n/);
+      stdin.write("WAITFOR DELAY '00:00:30';\r");
+      await new Promise((r) => setTimeout(r, 500));
+      stdin.write("\u0003");
+      const end = Date.now() + 10_000;
+      while (!t.stderr().includes("Query cancelled.") && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+      expect(t.stderr()).toContain("Query cancelled.");
+      stdin.write("SELECT 'still here' AS s;\r");
+      await t.waitFor(/s\nstill here\n/);
+      stdin.write("\\q\r");
+      expect(await run.done).toBe(0);
+    }, 60_000);
+  });
+
   it("db password resets the password, shows it once and saves it with --remember", async () => {
     expect(await t.run("login", "--no-browser")).toBe(0);
     input("");
@@ -417,8 +599,8 @@ describe("beaver CLI end to end through the DB gateway", () => {
   });
 
   // The single binary (`bun build --compile`, set BEAVER_BINARY to it): ssh2 + fetch under Bun, for real.
-  it.runIf(!!process.env.BEAVER_BINARY)("the compiled binary queries ClickHouse and Postgres through the gateway", async () => {
-    beaver.more = [await clickhouseRow(), await postgresRow()];
+  it.runIf(!!process.env.BEAVER_BINARY)("the compiled binary queries ClickHouse, Postgres and SQL Server through the gateway", async () => {
+    beaver.more = [await clickhouseRow(), await postgresRow(), ...(mssqlServer ? [await mssqlRow()] : [])];
     const token = `bcli_${"b".repeat(43)}`;
     beaver.tokens.set(token, { revoked: false });
     const run = (env: Record<string, string>, ...argv: string[]) =>
@@ -441,6 +623,15 @@ describe("beaver CLI end to end through the DB gateway", () => {
     const p = await run({ BEAVER_DB_PASSWORD: "pg-secret" }, "db", "query", "orders_db", "SELECT name, total FROM orders", "--format", "csv");
     expect(p.err).toBe("");
     expect(p.out).toBe("name,total\nalice,3\nbob,\n");
+    // SQL Server for real (TLS inside TDS, with the bundled driver).
+    if (mssqlServer) {
+      const m = await run({ BEAVER_DB_PASSWORD: ms.password }, "db", "query", ms.database, "SELECT id, total FROM orders ORDER BY id", "--format", "csv");
+      expect(m.err).toBe("");
+      expect(m.out).toBe("id,total\n1,10.00\n2,\n");
+      expect(m.code).toBe(0);
+      const e = await run({ BEAVER_DB_PASSWORD: ms.password }, "db", "query", ms.database, "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id = @@SPID", "--format", "csv");
+      expect(e.out).toBe("encrypt_option\nTRUE\n");
+    }
     expect(beaver.keys.size).toBe(1);
   }, 30_000);
 });
