@@ -1,5 +1,4 @@
-// The gateway protocol is software-factory's `src/lib/server-access/protocol.ts`, copied as is, and
-// checked here against the same test vectors.
+// The SSH gateway protocol the server and this CLI share, checked against the same test vectors.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
