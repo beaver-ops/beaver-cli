@@ -1,0 +1,37 @@
+[
+  {
+    "name": "hello (shell)",
+    "message": {
+      "type": "hello",
+      "v": 1,
+      "ticket": "sat_example",
+      "cols": 120,
+      "rows": 32
+    }
+  },
+  {
+    "name": "hello (one command)",
+    "message": {
+      "type": "hello",
+      "v": 1,
+      "ticket": "sat_example",
+      "cols": 120,
+      "rows": 32,
+      "command": "docker compose ps"
+    }
+  },
+  {
+    "name": "resize",
+    "message": {
+      "type": "resize",
+      "cols": 80,
+      "rows": 24
+    }
+  },
+  {
+    "name": "stay",
+    "message": {
+      "type": "stay"
+    }
+  }
+]
