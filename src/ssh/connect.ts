@@ -30,13 +30,21 @@ export type SessionOptions = {
   onIdleWarning?: (secondsLeft: number, idleMs: number) => void;
 };
 
-/** Waits (tests make them short). The gateway pings every 30 s. */
-const waits = (ctx: Context) => ({
-  open: Number(ctx.env.BEAVER_SSH_OPEN_TIMEOUT_MS) || 15_000,
-  // `open` with Beaver Ops (30 s), then the connection to the server.
-  ready: Number(ctx.env.BEAVER_SSH_READY_TIMEOUT_MS) || 90_000,
-  dead: Number(ctx.env.BEAVER_SSH_DEAD_MS) || 75_000,
-});
+/** Longest time between our pings: shorter than the 30 s the gateway waits between its own. */
+const MAX_PING_MS = 20_000;
+
+/** Waits (tests make them short). */
+export const waits = (ctx: Pick<Context, "env">) => {
+  const dead = Number(ctx.env.BEAVER_SSH_DEAD_MS) || 75_000;
+  return {
+    open: Number(ctx.env.BEAVER_SSH_OPEN_TIMEOUT_MS) || 15_000,
+    // `open` with Beaver Ops (30 s), then the connection to the server.
+    ready: Number(ctx.env.BEAVER_SSH_READY_TIMEOUT_MS) || 90_000,
+    // Nothing heard for this long: the connection is gone.
+    dead,
+    ping: Math.min(MAX_PING_MS, Math.ceil(dead / 3)),
+  };
+};
 
 /** Larger than any frame the gateway sends (64 KiB). */
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
@@ -114,16 +122,15 @@ export function runSession(ctx: Context, options: SessionOptions): Promise<Sessi
       lost();
     }, wait.open);
     let readyTimer: NodeJS.Timeout | undefined;
-    const pulse = setInterval(
-      () => {
-        // A socket that is not read can't show its pong.
-        if (!opened || outputPaused) return heard();
-        // Nothing back from three pings: a network that went away without closing (sleep, Wi-Fi change).
-        if (Date.now() - lastHeard > wait.dead) return lost();
-        if (ws.readyState === WebSocket.OPEN) ws.ping();
-      },
-      Math.ceil(wait.dead / 3),
-    );
+    const pulse = setInterval(() => {
+      if (!opened) return;
+      // While our output isn't read, nor is the socket: pongs wait there, so silence proves nothing.
+      if (outputPaused) heard();
+      // Nothing back from several pings: a network that went away without closing (sleep, Wi-Fi change).
+      else if (Date.now() - lastHeard > wait.dead) return lost();
+      // Also while not reading: our ping is then the only sign the gateway has that we are still here.
+      if (ws.readyState === WebSocket.OPEN) ws.ping();
+    }, wait.ping);
 
     void ctx.interrupted().then(() => finish({ type: "interrupted" }));
 

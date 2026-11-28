@@ -1,11 +1,11 @@
 // `beaver ssh` against a stand-in Beaver Ops and SSH gateway (tests/ssh-gateway.ts).
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:net";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { duration } from "../src/commands/ssh";
 import { MAX_BINARY_FRAME_BYTES } from "../src/lib/server-access/protocol";
-import { gatewayUrl } from "../src/ssh/connect";
+import { gatewayUrl, waits } from "../src/ssh/connect";
 import { testCli, type TestCli } from "./helpers";
 import { component, denied, droplet, environment } from "./ssh-fixtures";
 import { FakeSsh, type Connection } from "./ssh-gateway";
@@ -36,6 +36,28 @@ describe("beaver ssh", () => {
     return fake.connections[n];
   };
   const typed = (c: Connection) => Buffer.concat(c.input).toString();
+  /** A local output nobody reads (a paused pager) until `release()`: writes wait, `write` says stop. */
+  const stalledOutput = () => {
+    let held: (() => void) | null = null;
+    let stalled = true;
+    const chunks: Buffer[] = [];
+    const stream = new Writable({
+      highWaterMark: 1,
+      write(chunk: Buffer, _encoding, done) {
+        chunks.push(chunk);
+        if (stalled) held = done;
+        else done();
+      },
+    });
+    t.ctx.stdout = stream;
+    return {
+      text: () => Buffer.concat(chunks).toString(),
+      release: () => {
+        stalled = false;
+        held?.();
+      },
+    };
+  };
   const oneMachine = () => (fake.environments = [environment("storefront", "production", [droplet("storefront-prod")])]);
 
   beforeEach(async () => {
@@ -280,6 +302,58 @@ describe("beaver ssh", () => {
       setTimeout(() => c.end({ type: "exit", code: 0 }), 1_500);
     };
     expect(await t.run("ssh", "storefront", "--", "sleep", "1")).toBe(0);
+  });
+
+  it("keeps pinging a gateway while its output isn't read, and doesn't call that a lost connection", async () => {
+    oneMachine();
+    t.ctx.env.BEAVER_SSH_DEAD_MS = "150";
+    const output = stalledOutput();
+    const pings: number[] = [];
+    fake.onHello = (c) => {
+      c.ws.on("ping", () => pings.push(Date.now()));
+      c.ready();
+      c.output("page one\n");
+    };
+    const run = t.start("ssh", "storefront", "--", "tail", "-f", "log");
+    const c = await connection();
+    await until(() => output.text() === "page one\n");
+    // Nothing is read from here on (no pong arrives either), for several times the dead-connection wait.
+    pings.length = 0;
+    await new Promise((r) => setTimeout(r, 600));
+    expect(pings.length).toBeGreaterThanOrEqual(5);
+    expect(c.closed).toBeNull();
+    c.output("page two\n");
+    c.end({ type: "exit", code: 6 });
+    output.release();
+    expect(await run.done).toBe(6);
+    expect(output.text()).toBe("page one\npage two\n");
+    expect(t.stderr()).toBe("");
+  });
+
+  it("notices a connection that broke while its output wasn't read, and gives the terminal back", async () => {
+    oneMachine();
+    tty();
+    t.ctx.env.BEAVER_SSH_DEAD_MS = "150";
+    const output = stalledOutput();
+    fake.onHello = (c) => {
+      c.ready();
+      c.output("page one\n");
+    };
+    const run = t.start("ssh", "storefront");
+    const c = await connection();
+    await until(() => output.text() === "page one\n");
+    c.ws.terminate();
+    // Found while still not reading: a write to the broken connection fails.
+    await until(() => rawModes.length === 2, 2000);
+    expect(rawModes).toEqual([true, false]);
+    output.release();
+    expect(await run.done).toBe(255);
+    expect(t.stderr()).toContain("The connection to the SSH gateway was lost");
+  });
+
+  it("pings often enough for the gateway, which looks every 30 s", () => {
+    expect(waits({ env: {} })).toMatchObject({ ping: 20_000, dead: 75_000 });
+    expect(waits({ env: { BEAVER_SSH_DEAD_MS: "150" } }).ping).toBe(50);
   });
 
   it("opens a component's shell, without --root or a command", async () => {
