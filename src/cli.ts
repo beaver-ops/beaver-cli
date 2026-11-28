@@ -14,7 +14,7 @@ export type Command = {
   /** `login`, `db connect`. */
   name: string;
   aliases?: string[];
-  group: "Account" | "Databases" | "Other";
+  group: "Account" | "Databases" | "Servers" | "Other";
   /** `db connect <db>`. */
   usage: string;
   summary: string;
@@ -76,7 +76,7 @@ export class Cli {
 
   usage(): string {
     const lines = [`Beaver Ops CLI ${VERSION}`, "", "Usage: beaver <command> [options]"];
-    for (const group of ["Account", "Databases", "Other"] as const) {
+    for (const group of ["Account", "Databases", "Servers", "Other"] as const) {
       const cmds = this.commands.filter((c) => c.group === group);
       if (!cmds.length) continue;
       lines.push("", group);
