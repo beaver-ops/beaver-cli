@@ -3,6 +3,7 @@
 import type { Context } from "./context";
 import { apiUrl } from "./config";
 import { CliError, NotSignedInError } from "./errors";
+import type { ServerAccessLevel } from "./lib/server-access/protocol";
 import { compareVersions, VERSION } from "./version";
 
 export type ConnectInfo = {
@@ -55,6 +56,39 @@ export type SshKey = { id: string; name: string; fingerprint: string; source?: "
 
 export type DeviceStart = { deviceCode: string; userCode: string; verificationUri: string; verificationUriComplete: string; expiresIn: number; interval: number };
 export type DeviceToken = { token: string; expiresAt: string; user: { name: string | null; email: string } };
+
+/** One machine (Droplet) or component (App Platform) of an environment, as the person may open it. */
+export type SshTarget = {
+  /** What a session names: `main`, an adopted machine's Droplet id, or a component name. */
+  ref: string;
+  /** The machine's or component's name: the last part of `project/env/<name>`. */
+  name: string;
+  kind: "droplet" | "component";
+  ip: string | null;
+  /** What the person may connect as; empty: no access (`denial` says why). */
+  levels: ServerAccessLevel[];
+  /** As workspace admin or through a grant; null without access. */
+  via: "admin" | "grant" | null;
+  /** When the grant ends (or ended); null: no end. */
+  expiresAt: string | null;
+  denial?: "no_grant" | "grant_expired" | "machine" | "own_machine" | null;
+};
+
+export type SshEnvironment = {
+  environmentId: string;
+  workspaceName?: string;
+  projectSlug: string;
+  projectName: string;
+  slug: string;
+  name: string;
+  /** Who to ask for access. */
+  admins: { name: string | null; email: string }[];
+  /** Every machine / component, also the ones the person can't open. */
+  targets: SshTarget[];
+};
+
+/** `GET /api/cli/ssh/targets`: the environments of the person's projects, in workspaces with Server Access. */
+export type SshTargets = { environments: SshEnvironment[]; minCliVersion?: string };
 
 /** An answer of the API that wasn't 2xx. */
 export class ApiError extends CliError {
@@ -117,6 +151,16 @@ export class Api {
     });
     assertVersion(access.minCliVersion);
     return access;
+  }
+
+  /** The servers of the person's projects; 404 = Server Access isn't on for any of their workspaces. */
+  async sshTargets(): Promise<SshTargets> {
+    const targets = await this.request<SshTargets>("GET", "/api/cli/ssh/targets").catch((err: unknown) => {
+      if (err instanceof ApiError && err.status === 404) throw new CliError("None of your workspaces has Server Access: there is no server to open. Ask a workspace admin.");
+      throw err;
+    });
+    assertVersion(targets.minCliVersion);
+    return targets;
   }
 
   async session(): Promise<Session> {
