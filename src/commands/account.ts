@@ -83,7 +83,8 @@ export const login: Command = {
       access = await api.dbAccess();
     } catch (err) {
       if (!(err instanceof CliError)) throw err;
-      ui.warn(err.message);
+      // 404 for the key list: none of the workspaces has Database access, so there is nothing to set up.
+      if (!(err instanceof ApiError && err.status === 404)) ui.warn(err.message);
     }
     if (previous && previous.from !== "BEAVER_TOKEN" && previous.token !== got.token) {
       await new Api(ctx, previous.token).request("DELETE", "/api/cli/session").catch(() => {});
@@ -99,8 +100,8 @@ export const login: Command = {
         ui.out();
         ui.out(`Next: ${ui.green(`beaver db connect ${formatDb(access.rows[0], access.rows)}`)}`);
       }
-      ui.out(ui.dim("All commands: beaver help · help for one: beaver <command> -h"));
     }
+    ui.out(ui.dim("All commands: beaver help · help for one: beaver <command> -h"));
     return 0;
   },
 };

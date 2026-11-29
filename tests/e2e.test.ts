@@ -138,6 +138,26 @@ describe("beaver CLI end to end through the DB gateway", () => {
     expect(t.stderr()).toContain("Not signed in. Run: beaver login");
   });
 
+  it("logs in without a warning when no workspace has Database access", async () => {
+    beaver.dbAccess = false;
+    expect(await t.run("login", "--no-browser")).toBe(0);
+    expect(t.stdout()).toContain("✓ Signed in as Son (Acme)");
+    expect(t.stdout()).toContain("All commands: beaver help");
+    expect(t.stdout()).not.toMatch(/SSH key|database/i);
+    // Only the waiting line (stderr), no warning.
+    expect(t.stderr()).not.toMatch(/Not found|^!/m);
+    expect([...t.store.secrets.values()][0]).toMatch(/^bcli_/);
+    expect(beaver.keys.size).toBe(0);
+  });
+
+  it("warns when this machine's key can't be registered for another reason", async () => {
+    const handle = beaver.handle.bind(beaver);
+    beaver.handle = async (req, body) => (req.url === "/api/me/ssh-keys" ? [500, { error: { code: "internal_error", message: "Internal server error" } }] : handle(req, body));
+    expect(await t.run("login", "--no-browser")).toBe(0);
+    expect(t.stderr()).toContain("Internal server error");
+    expect(t.stdout()).toContain("All commands: beaver help");
+  });
+
   it("refuses a denied login", async () => {
     beaver.denied = true;
     expect(await t.run("login", "--no-browser")).toBe(1);

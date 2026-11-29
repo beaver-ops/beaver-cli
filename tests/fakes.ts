@@ -25,6 +25,8 @@ export class FakeBeaver {
   tokens = new Map<string, { revoked: boolean }>();
   keys = new Map<string, { token: string; publicKey: string }>();
   granted = true;
+  /** False: no workspace has it (self-serve plans): the key and database routes answer 404. */
+  dbAccess = true;
   calls: string[] = [];
   /** More rows (a ClickHouse server…), each reachable at its connect.clusterHost:clusterPort. */
   more: Record<string, unknown>[] = [];
@@ -107,6 +109,7 @@ export class FakeBeaver {
       for (const [fp, k] of this.keys) if (k.token === token) this.keys.delete(fp);
       return [200, { ok: true }];
     }
+    if (!this.dbAccess && req.url?.startsWith("/api/me/")) return [404, { error: { code: "not_found", message: "Not found" } }];
     if (key === "GET /api/me/ssh-keys") return [200, { keys: [...this.keys.entries()].map(([fp]) => ({ id: fp, name: "beaver-cli", fingerprint: fp, source: "cli" })) }];
     if (key === "POST /api/me/ssh-keys") {
       if (body.source !== "cli") return err(400, "cli_key_needs_cli");
