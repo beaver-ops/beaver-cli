@@ -115,6 +115,9 @@ function chooseLevel(s: Server, root: boolean, command: string | undefined): Ser
   throw new CliError(`Your access to ${placeName(s.env)} doesn't include ${level === "deploy" ? "Deploy user. Add --root" : "its containers"}.`);
 }
 
+/** Refusals the CLI words itself; any other shows the server's message. */
+const DENIALS: NonNullable<SshTarget["denial"]>[] = ["no_grant", "grant_expired", "machine", "own_machine", "shared_machine"];
+
 async function openSession(api: Api, s: Server, level: ServerAccessLevel, mode: "shell" | "exec", now: Date): Promise<SshSession> {
   try {
     return await api.openSshSession({ environmentId: s.env.environmentId, target: s.target.ref, level, mode, source: "cli" });
@@ -123,8 +126,9 @@ async function openSession(api: Api, s: Server, level: ServerAccessLevel, mode: 
     if (err.status === 404) throw new CliError("That server isn't available to you any more. Run: beaver ssh list");
     const { reason, endedAt } = err.details;
     // The access changed since the list: said the same way.
-    if (err.code === "no_server_access" && (reason === "no_grant" || reason === "grant_expired" || reason === "machine" || reason === "own_machine")) {
-      const target: SshTarget = { ...s.target, levels: [], via: null, denial: reason as SshTarget["denial"], expiresAt: typeof endedAt === "string" ? endedAt : null };
+    const denial = err.code === "no_server_access" ? DENIALS.find((d) => d === reason) : undefined;
+    if (denial) {
+      const target: SshTarget = { ...s.target, levels: [], via: null, denial, expiresAt: typeof endedAt === "string" ? endedAt : null };
       throw noAccess([s.env], [{ env: s.env, target }], now);
     }
     throw err;

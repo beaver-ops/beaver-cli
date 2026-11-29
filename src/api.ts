@@ -71,7 +71,8 @@ export type SshTarget = {
   via: "admin" | "grant" | null;
   /** When the grant ends (or ended); null: no end. */
   expiresAt: string | null;
-  denial?: "no_grant" | "grant_expired" | "machine" | "own_machine" | null;
+  /** `shared_machine`: the Droplet also runs environments the person has no such access to. */
+  denial?: "no_grant" | "grant_expired" | "machine" | "own_machine" | "shared_machine" | null;
 };
 
 export type SshEnvironment = {

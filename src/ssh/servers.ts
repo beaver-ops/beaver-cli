@@ -52,6 +52,12 @@ export function noAccess(envs: SshEnvironment[], named: Server[], now: Date): Cl
   if (pool.length && pool.every((s) => s.target.denial === "own_machine")) {
     return new CliError(`Only workspace admins can open the server Beaver Ops runs on.\n${askAdmin(envs)}`);
   }
+  const shared = pool.find((s) => s.target.denial === "shared_machine");
+  if (shared) {
+    return new CliError(
+      `You can't open ${shared.target.name} (${placeName(shared.env)}): it also runs other environments, and a shell reaches all of them.\n${askAdmin([shared.env], "Ask a workspace admin for the same access to each of them")}`,
+    );
+  }
   const outside = named.find((s) => s.target.denial === "machine");
   if (outside) return new CliError(`Your server access to ${placeName(outside.env)} doesn't include ${outside.target.name}.\n${askAdmin([outside.env])}`);
   return new CliError(`You don't have server access to ${where}.\n${askAdmin(envs)}`);

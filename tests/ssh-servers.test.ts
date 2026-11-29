@@ -70,6 +70,14 @@ describe("ssh server names", () => {
     expect(refusal("beaver", envs)).toContain("Only workspace admins can open the server Beaver Ops runs on.");
   });
 
+  it("explains a machine shared with environments the person can't open", () => {
+    const envs = [environment("storefront", "production", [droplet("storefront-prod", denied("shared_machine"))])];
+    const message =
+      "You can't open storefront-prod (Storefront · Production): it also runs other environments, and a shell reaches all of them.\n  Ask a workspace admin for the same access to each of them: Alex Kim";
+    // Named by the project, the environment or the machine itself.
+    for (const name of ["storefront", "storefront/production", "storefront/production/storefront-prod"]) expect(refusal(name, envs)).toBe(message);
+  });
+
   it("suggests a close name for a typo, and refuses a malformed one", () => {
     expect(refusal("storfront")).toBe('No server "storfront" among yours. Did you mean "storefront"? Run: beaver ssh list');
     expect(refusal("storefront/production/storefront-pro")).toContain('Did you mean "storefront/production/storefront-prod"?');

@@ -401,6 +401,7 @@ describe("beaver ssh", () => {
   it.each([
     [403, { code: "no_server_access", message: "x", reason: "grant_expired", endedAt: "2020-11-26T05:00:00Z" }, "ended on 26 Nov 2020.\n  Ask a workspace admin for a new grant: Alex Kim"],
     [403, { code: "no_server_access", message: "x", reason: "no_grant" }, "You don't have server access to Storefront · Production.\n  Ask a workspace admin: Alex Kim"],
+    [403, { code: "no_server_access", message: "x", reason: "shared_machine" }, "You can't open storefront-prod (Storefront · Production): it also runs other environments, and a shell reaches all of them.\n  Ask a workspace admin for the same access to each of them: Alex Kim"],
     [403, { code: "no_server_access", message: "Server access is not available here", reason: "unavailable" }, "Server access is not available here"],
     [404, { code: "not_found", message: "Environment not found" }, "isn't available to you any more. Run: beaver ssh list"],
     [429, { code: "too_many_sessions", message: "You have 5 sessions open. Close one first" }, "You have 5 sessions open. Close one first"],
