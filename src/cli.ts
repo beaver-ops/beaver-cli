@@ -104,7 +104,7 @@ export class Cli {
       lines.push(
         "",
         "<server> is a project, project/env or project/env/machine (or component):",
-        "storefront/production. Run `beaver ssh list` to see them.",
+        "storefront/production. Run `beaver ssh list` to see them. Examples: beaver ssh -h",
       );
     }
     lines.push("", "Help for one command: beaver help <command>, or add --help (-h): beaver db connect -h");

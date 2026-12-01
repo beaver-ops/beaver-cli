@@ -428,7 +428,8 @@ describe("beaver ssh", () => {
     expect(fake.requests).toEqual([]);
     t.reset();
     expect(await t.run("help", "ssh")).toBe(0);
-    expect(t.stdout()).toContain("beaver ssh <server> [--root] [-- <command>]");
+    expect(t.stdout()).toContain("beaver ssh storefront/production --root");
+    expect(t.stdout()).toContain("beaver ssh storefront/production -- docker compose ps");
   });
 
   it("only sends a ticket over TLS", async () => {
