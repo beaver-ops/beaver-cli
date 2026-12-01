@@ -80,7 +80,7 @@ describe("beaver ssh", () => {
     const run = t.start("ssh", "storefront/production");
     const c = await connection();
     expect(c.hello).toEqual({ type: "hello", v: 1, ticket: "sat_1_secret", cols: 120, rows: 32 });
-    expect(fake.requests).toEqual([{ environmentId: "env_storefront_production", target: "main", level: "deploy", mode: "shell", source: "cli" }]);
+    expect(fake.requests).toEqual([{ environmentId: "env_storefront_production", target: "main", level: "root", mode: "shell", source: "cli" }]);
     c.output("sf-shell@storefront-prod:~$ ");
     await t.waitFor(/storefront-prod:~\$ /);
     expect(rawModes).toEqual([true]);
@@ -96,7 +96,7 @@ describe("beaver ssh", () => {
     expect(t.ctx.stdin.listenerCount("data")).toBe(0);
     expect(t.ctx.stdout.listenerCount("resize")).toBe(0);
     expect(t.stderr()).toBe(
-      "→ Access: Deploy user (admin)\n→ Connecting to storefront-prod (203.0.113.10)\n! Changes made by hand on this server can be overwritten by the next deploy.\nSession closed · 0 s\n",
+      "→ Access: Root (admin)\n→ Connecting to storefront-prod (203.0.113.10)\n! Changes made by hand on this server can be overwritten by the next deploy.\nSession closed · 0 s\n",
     );
     await until(() => c.closed === 1000);
   });
@@ -130,18 +130,25 @@ describe("beaver ssh", () => {
     expect(fake.requests).toEqual([]);
   });
 
-  it("connects as Root only with --root, and only when granted", async () => {
+  it("connects as Root by default when the person has it, Deploy user with --deploy", async () => {
     oneMachine();
     fake.onHello = (c) => c.end({ type: "exit", code: 0 });
-    expect(await t.run("ssh", "storefront", "--root")).toBe(0);
+    expect(await t.run("ssh", "storefront")).toBe(0);
     expect(fake.requests[0].level).toBe("root");
     expect(t.stderr()).toContain("→ Access: Root (admin)");
+    t.reset();
+    expect(await t.run("ssh", "storefront", "--deploy")).toBe(0);
+    expect(fake.requests[1].level).toBe("deploy");
+    expect(t.stderr()).toContain("→ Access: Deploy user (admin)");
+    t.reset();
+    expect(await t.run("ssh", "storefront", "--root", "--deploy")).toBe(2);
+    expect(t.stderr()).toContain("Pick one: --root or --deploy.");
     const expiresAt = new Date(Date.now() + 6 * 86_400_000 + 60_000).toISOString();
     fake.environments = [environment("storefront", "production", [droplet("storefront-prod", { levels: ["deploy"], via: "grant", expiresAt })])];
     t.reset();
     expect(await t.run("ssh", "storefront", "--root")).toBe(1);
     expect(t.stderr()).toContain("Your access to Storefront · Production doesn't include Root.");
-    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests).toHaveLength(2);
     t.reset();
     expect(await t.run("ssh", "storefront")).toBe(0);
     expect(t.stderr()).toContain("→ Access: Deploy user (grant, ends in 6 days)");
@@ -428,7 +435,7 @@ describe("beaver ssh", () => {
     expect(fake.requests).toEqual([]);
     t.reset();
     expect(await t.run("help", "ssh")).toBe(0);
-    expect(t.stdout()).toContain("beaver ssh storefront/production --root");
+    expect(t.stdout()).toContain("beaver ssh storefront/production --deploy");
     expect(t.stdout()).toContain("beaver ssh storefront/production -- docker compose ps");
   });
 

@@ -103,16 +103,21 @@ async function chooseServer(ctx: Context, ui: Ui, input: string, matches: Server
   }
 }
 
-/** Deploy user unless `--root`; a component has only its container. Never Root unasked. */
-function chooseLevel(s: Server, root: boolean, command: string | undefined): ServerAccessLevel {
+/**
+ * Root when the person has it (as the web console opens), else Deploy user; `--deploy` asks for Deploy user,
+ * `--root` insists on Root. A component has only its container.
+ */
+function chooseLevel(s: Server, want: { root: boolean; deploy: boolean }, command: string | undefined): ServerAccessLevel {
+  if (want.root && want.deploy) throw new CliError("Pick one: --root or --deploy.", 2);
   if (s.target.kind === "component") {
-    if (root) throw new CliError("--root is for Droplets: on App Platform you get the component's own shell.", 2);
+    if (want.root || want.deploy) throw new CliError(`--${want.root ? "root" : "deploy"} is for Droplets: on App Platform you get the component's own shell.`, 2);
     if (command !== undefined) throw new CliError(`Running one command isn't supported on App Platform yet. Open a shell: beaver ssh ${fullName(s)}`);
   }
-  const level = s.target.kind === "component" ? "container" : root ? "root" : "deploy";
+  const level: ServerAccessLevel =
+    s.target.kind === "component" ? "container" : want.deploy ? "deploy" : want.root || s.target.levels.includes("root") ? "root" : "deploy";
   if (s.target.levels.includes(level)) return level;
   if (level === "root") throw new CliError(`Your access to ${placeName(s.env)} doesn't include Root. Connect without --root, or ask a workspace admin for a Root grant.`);
-  throw new CliError(`Your access to ${placeName(s.env)} doesn't include ${level === "deploy" ? "Deploy user. Add --root" : "its containers"}.`);
+  throw new CliError(`Your access to ${placeName(s.env)} doesn't include ${level === "deploy" ? "Deploy user. Connect without --deploy" : "its containers"}.`);
 }
 
 /** Refusals the CLI words itself; any other shows the server's message. */
@@ -204,8 +209,8 @@ export const ssh: Command = {
     "",
     "Examples",
     "  beaver ssh list                                       Servers you can open",
-    "  beaver ssh storefront/production                      A shell as Deploy user (logs, docker compose)",
-    "  beaver ssh storefront/production --root               A shell as Root (admins, Root grants)",
+    "  beaver ssh storefront/production                      A shell as Root (admins, Root grants), else Deploy user",
+    "  beaver ssh storefront/production --deploy             A shell as Deploy user (logs, docker compose only)",
     "  beaver ssh storefront/production -- docker compose ps Run one command and come back",
     "  beaver ssh storefront/staging/web                     A shell in an App Platform component",
     "",
@@ -218,7 +223,10 @@ export const ssh: Command = {
   ].join("\n"),
   args: 1,
   separator: true,
-  flags: [{ name: "root", help: "Connect as Root instead of Deploy user" }],
+  flags: [
+    { name: "deploy", help: "Connect as Deploy user (the app user) instead of Root" },
+    { name: "root", help: "Connect as Root (the default when you have it)" },
+  ],
   async run(ctx, ui, { args, flags, command: words }) {
     // As ssh does: one string, for the server's shell.
     const command = words?.join(" ");
@@ -228,7 +236,7 @@ export const ssh: Command = {
     const api = await signedInApi(ctx);
     const { environments } = await api.sshTargets();
     const { server, asked } = await chooseServer(ctx, ui, args[0], matchServers(environments, args[0], ctx.now()));
-    const level = chooseLevel(server, !!flags.root, command);
+    const level = chooseLevel(server, { root: !!flags.root, deploy: !!flags.deploy }, command);
     const session = await openSession(api, server, level, mode, ctx.now());
     // One command prints only what the command prints.
     if (mode === "shell") announce(ui, server, level, asked, ctx.now());
