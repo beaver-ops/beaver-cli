@@ -47,12 +47,14 @@
   },
   "dependencies": {
     "pg": "^8.23.1",
-    "ssh2": "^1.17.0"
+    "ssh2": "^1.17.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
     "@types/ssh2": "^1.15.6",
+    "@types/ws": "^8.18.2",
     "tedious": "^19.2.2",
     "tsup": "^8.5.0",
     "tsx": "^4.23.15",

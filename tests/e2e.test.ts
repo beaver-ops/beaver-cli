@@ -2,6 +2,7 @@
 // then `beaver db connect` through a stand-in DB gateway (tests/gateway.ts, same protocol as the real one) to a local echo "database",
 // with the gateway's host key pinned and access revoked while the tunnel is open.
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server as NetServer } from "node:net";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ import { CLUSTER, FakeBeaver, FakeGatewayApi, fakeClickhouse, fakePostgres, free
 import { VERSION } from "../src/version";
 import { testCli, type TestCli } from "./helpers";
 import { mssqlFixture, mssqlServer, type MssqlFixture } from "./mssql-server";
+import { droplet, environment } from "./ssh-fixtures";
+import { FakeSsh } from "./ssh-gateway";
 
 describe("beaver CLI end to end through the DB gateway", () => {
   const hostKey = keyPair();
@@ -133,6 +136,26 @@ describe("beaver CLI end to end through the DB gateway", () => {
     expect(beaver.keys.size).toBe(0);
     expect(await t.run("db", "list")).toBe(1);
     expect(t.stderr()).toContain("Not signed in. Run: beaver login");
+  });
+
+  it("logs in without a warning when no workspace has Database access", async () => {
+    beaver.dbAccess = false;
+    expect(await t.run("login", "--no-browser")).toBe(0);
+    expect(t.stdout()).toContain("✓ Signed in as Son (Acme)");
+    expect(t.stdout()).toContain("All commands: beaver help");
+    expect(t.stdout()).not.toMatch(/SSH key|database/i);
+    // Only the waiting line (stderr), no warning.
+    expect(t.stderr()).not.toMatch(/Not found|^!/m);
+    expect([...t.store.secrets.values()][0]).toMatch(/^bcli_/);
+    expect(beaver.keys.size).toBe(0);
+  });
+
+  it("warns when this machine's key can't be registered for another reason", async () => {
+    const handle = beaver.handle.bind(beaver);
+    beaver.handle = async (req, body) => (req.url === "/api/me/ssh-keys" ? [500, { error: { code: "internal_error", message: "Internal server error" } }] : handle(req, body));
+    expect(await t.run("login", "--no-browser")).toBe(0);
+    expect(t.stderr()).toContain("Internal server error");
+    expect(t.stdout()).toContain("All commands: beaver help");
   });
 
   it("refuses a denied login", async () => {
@@ -634,4 +657,64 @@ describe("beaver CLI end to end through the DB gateway", () => {
     }
     expect(beaver.keys.size).toBe(1);
   }, 30_000);
+
+  // The same binary's WebSocket (Bun's, in place of `ws`'s transport) against the stand-in SSH gateway.
+  it.runIf(!!process.env.BEAVER_BINARY)("the compiled binary runs commands over the SSH gateway", async () => {
+    const ssh = new FakeSsh();
+    await ssh.listen();
+    ssh.environments = [environment("storefront", "production", [droplet("storefront-prod")])];
+    const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+    const data = randomBytes(8 * 1024 * 1024);
+    let pongs = 0;
+    // `cat`: echoes everything once its input is closed. `sleep`: quiet, but answering pings.
+    ssh.onHello = (c) => {
+      c.ws.on("pong", () => pongs++);
+      c.ready();
+      if (c.hello.command === "sleep") {
+        const ping = setInterval(() => c.ws.ping(), 50);
+        setTimeout(() => {
+          clearInterval(ping);
+          c.end({ type: "exit", code: 7 });
+        }, 1_500);
+      }
+    };
+    ssh.onFrame = (c, frame) => {
+      if (c.hello.command !== "cat" || !Buffer.isBuffer(frame) || frame.length) return;
+      const all = Buffer.concat(c.input);
+      for (let at = 0; at < all.length; at += 65_536) c.output(all.subarray(at, at + 65_536));
+      c.end({ type: "exit", code: 0 });
+    };
+    const run = (argv: string[], input?: Buffer, readAfterMs = 0) =>
+      new Promise<{ code: number; out: Buffer; err: string }>((resolve) => {
+        const child = spawn(process.env.BEAVER_BINARY!, argv, {
+          env: { ...process.env, HOME: t.dir, BEAVER_CONFIG_DIR: join(t.dir, "bin-config"), BEAVER_API_URL: ssh.url, BEAVER_TOKEN: "bcli_test", NO_COLOR: "1", BEAVER_SSH_DEAD_MS: "600" },
+        });
+        const out: Buffer[] = [];
+        let err = "";
+        // A reader that starts late: nothing may be cut off when the process ends.
+        setTimeout(() => child.stdout.on("data", (d: Buffer) => out.push(d)), readAfterMs);
+        child.stderr.on("data", (d) => (err += d));
+        child.on("close", (code) => resolve({ code: code ?? 1, out: Buffer.concat(out), err }));
+        child.stdin.end(input);
+      });
+    try {
+      expect((await run(["ssh", "list"])).out.toString()).toContain("storefront/production");
+      const cat = await run(["ssh", "storefront", "--", "cat"], data, 500);
+      expect(cat.err).toBe("");
+      expect(cat.out.length).toBe(data.length);
+      expect(sha(cat.out)).toBe(sha(data));
+      expect(cat.code).toBe(0);
+      const quiet = await run(["ssh", "storefront", "--", "sleep"]);
+      expect(quiet.err).toBe("");
+      expect(quiet.code).toBe(7);
+      expect(pongs).toBeGreaterThan(0);
+      ssh.onHello = (c) => c.end({ type: "closed", reason: "revoked", message: "Your access was removed." });
+      const closed = await run(["ssh", "storefront", "--", "true"]);
+      expect(closed.err).toContain("Your access was removed.");
+      expect(closed.code).toBe(255);
+      expect(ssh.violations).toEqual([]);
+    } finally {
+      await ssh.close();
+    }
+  }, 60_000);
 });

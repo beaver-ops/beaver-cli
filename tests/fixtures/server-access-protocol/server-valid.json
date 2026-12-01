@@ -1,0 +1,156 @@
+[
+  {
+    "name": "status access",
+    "message": {
+      "type": "status",
+      "step": "access"
+    }
+  },
+  {
+    "name": "status connect",
+    "message": {
+      "type": "status",
+      "step": "connect"
+    }
+  },
+  {
+    "name": "status shell",
+    "message": {
+      "type": "status",
+      "step": "shell"
+    }
+  },
+  {
+    "name": "ready on a Droplet",
+    "message": {
+      "type": "ready",
+      "machine": "storefront-prod",
+      "ip": "203.0.113.10",
+      "user": "sf-shell",
+      "level": "deploy",
+      "idleMs": 900000
+    }
+  },
+  {
+    "name": "ready in a container",
+    "message": {
+      "type": "ready",
+      "machine": "web",
+      "ip": null,
+      "user": "root",
+      "level": "container",
+      "idleMs": 900000
+    }
+  },
+  {
+    "name": "idle warning",
+    "message": {
+      "type": "idle_warning",
+      "secondsLeft": 60
+    }
+  },
+  {
+    "name": "exit",
+    "message": {
+      "type": "exit",
+      "code": 0
+    }
+  },
+  {
+    "name": "closed by someone",
+    "message": {
+      "type": "closed",
+      "reason": "revoked",
+      "by": "Alex Kim",
+      "message": "Your access was removed."
+    }
+  },
+  {
+    "name": "closed: user",
+    "message": {
+      "type": "closed",
+      "reason": "user",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: idle",
+    "message": {
+      "type": "closed",
+      "reason": "idle",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: revoked",
+    "message": {
+      "type": "closed",
+      "reason": "revoked",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: expired",
+    "message": {
+      "type": "closed",
+      "reason": "expired",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: admin",
+    "message": {
+      "type": "closed",
+      "reason": "admin",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: signed_out",
+    "message": {
+      "type": "closed",
+      "reason": "signed_out",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: max_duration",
+    "message": {
+      "type": "closed",
+      "reason": "max_duration",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: gateway",
+    "message": {
+      "type": "closed",
+      "reason": "gateway",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: unreachable",
+    "message": {
+      "type": "closed",
+      "reason": "unreachable",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "closed: lost",
+    "message": {
+      "type": "closed",
+      "reason": "lost",
+      "message": "The session closed."
+    }
+  },
+  {
+    "name": "error",
+    "message": {
+      "type": "error",
+      "code": "unreachable",
+      "message": "Can't reach storefront-prod."
+    }
+  }
+]

@@ -1,0 +1,42 @@
+[
+  {
+    "name": "unknown step",
+    "raw": "{\"type\": \"status\", \"step\": \"login\"}",
+    "code": "bad_message"
+  },
+  {
+    "name": "ready without ip",
+    "raw": "{\"type\": \"ready\", \"machine\": \"m\", \"user\": \"u\", \"level\": \"deploy\", \"idleMs\": 1}",
+    "code": "bad_message"
+  },
+  {
+    "name": "unknown level",
+    "raw": "{\"type\": \"ready\", \"machine\": \"m\", \"ip\": null, \"user\": \"u\", \"level\": \"admin\", \"idleMs\": 1}",
+    "code": "bad_message"
+  },
+  {
+    "name": "exit out of range",
+    "raw": "{\"type\": \"exit\", \"code\": 256}",
+    "code": "bad_message"
+  },
+  {
+    "name": "unknown reason",
+    "raw": "{\"type\": \"closed\", \"reason\": \"bored\", \"message\": \"x\"}",
+    "code": "bad_message"
+  },
+  {
+    "name": "closed without message",
+    "raw": "{\"type\": \"closed\", \"reason\": \"idle\"}",
+    "code": "bad_message"
+  },
+  {
+    "name": "bad error code",
+    "raw": "{\"type\": \"error\", \"code\": \"Not Valid\", \"message\": \"x\"}",
+    "code": "bad_message"
+  },
+  {
+    "name": "client message from the gateway",
+    "raw": "{\"type\": \"stay\"}",
+    "code": "bad_message"
+  }
+]
